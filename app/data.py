@@ -107,3 +107,21 @@ def issue_comments_batch(issue_ids: list[int], limit: int = 12) -> dict[int, lis
     for row in rows:
         grouped[row["issue_id"]].append(row)
     return grouped
+
+
+def issue_comments_all(issue_ids: list[int]) -> dict[int, list[dict]]:
+    """Complete chronological discussions, without the legacy RAG limit."""
+    if not issue_ids:
+        return {}
+    catalog, schema = settings.databricks_catalog, settings.databricks_schema
+    markers = ", ".join("?" for _ in issue_ids)
+    rows = _query(f"""
+        SELECT issue_id, comment_id, body, author_login, created_at, url
+        FROM `{catalog}`.`{schema}`.github_issue_comments
+        WHERE issue_id IN ({markers})
+        ORDER BY issue_id, created_at ASC, comment_id ASC
+    """, list(issue_ids))
+    grouped = {issue_id: [] for issue_id in issue_ids}
+    for row in rows:
+        grouped[row["issue_id"]].append(row)
+    return grouped
