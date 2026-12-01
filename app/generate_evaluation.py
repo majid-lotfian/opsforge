@@ -4,6 +4,7 @@ Run with existing read-only SQL and Azure OpenAI credentials. No writes to Delta
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 from openai import OpenAI
 from .config import settings
@@ -41,7 +42,7 @@ def select(rows):
             selected.append(dict(r, category=category, split="development" if i < quota//5 else "heldout"))
     return selected
 
-def generate(client, row, comments):
+def generate(client, row, comments, feedback='', usage_log=None):
     evidence = {"title": row["title"], "body": row["body"][:6000],
                 "comments": [str(c["body"] or "")[:1000] for c in comments]}
     response = client.chat.completions.create(
@@ -53,8 +54,11 @@ def generate(client, row, comments):
             "(null if not established), expected_resolution (null if not established), required_diagnostic_steps (list), "
             "missing_information (list), difficulty (easy/medium/hard), evidence_quotes (list of exact short source excerpts). "
             "Do not invent facts. For ambiguous cases use limited symptoms and null root cause and resolution."},
-            {"role":"user","content":json.dumps({"category":row["category"],"evidence":evidence})}])
-    case = json.loads(response.choices[0].message.content)
+            {"role":"user","content":json.dumps({"category":row["category"],"evidence":evidence,"validation_feedback":feedback})}])
+    if usage_log is not None:
+        with usage_log.open('a') as f:
+            f.write(json.dumps({'id':str(row['issue_number']), 'input_tokens':response.usage.prompt_tokens if response.usage else None, 'output_tokens':response.usage.completion_tokens if response.usage else None})+'\n')
+    case = json.loads(response.choices[0].message.content or '{}')
     for key in ("title","description"):
         if not isinstance(case.get(key),str) or not case[key].strip():
             raise ValueError("Missing query field: "+key)
@@ -65,7 +69,7 @@ def generate(client, row, comments):
         raise ValueError("Source identifier in query")
     quotes=case.get("evidence_quotes",[])
     source="\n".join([evidence["title"],evidence["body"],*evidence["comments"]])
-    if not isinstance(quotes,list) or not quotes or any(not isinstance(q,str) or not q.strip() or q not in source for q in quotes):
+    if not isinstance(quotes,list) or not quotes or any(not isinstance(q,str) or not q.strip() or ' '.join(q.split()) not in ' '.join(source.split()) for q in quotes):
         raise ValueError("Evidence quotes missing or not found in source")
     return {**case,"id":str(row["issue_number"]),"split":row["split"],
             "sampling_category":row["category"],"relevant_issue_numbers":[row["issue_number"]],
@@ -77,7 +81,11 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--output",default="evaluation/generated.jsonl")
     p.add_argument("--generate",action="store_true",help="Explicitly authorize billable generation")
+    p.add_argument("--attempts",type=int,default=3)
+    p.add_argument("--max-cases",type=int,default=500)
     a=p.parse_args()
+    if not 1 <= a.attempts <= 5 or a.max_cases < 1:
+        p.error("Invalid attempt or case limit")
     catalog=settings.databricks_catalog
     schema=settings.databricks_schema
     rows=_query(f"""SELECT i.issue_id, i.issue_number, i.title, i.body, i.url
@@ -85,36 +93,58 @@ def main():
         JOIN (SELECT DISTINCT issue_id FROM {catalog}.{schema}.github_issue_embeddings) e
         ON i.issue_id=e.issue_id
         WHERE lower(i.state)='closed' AND length(i.body)>=300""")
-    selected=select(rows)
     path=Path(a.output)
     manifest=path.with_suffix(".manifest.json")
-    plan=[{k:r[k] for k in ("issue_id","issue_number","category","split","url")} for r in selected]
     path.parent.mkdir(parents=True,exist_ok=True)
-    if manifest.exists() and json.loads(manifest.read_text())!=plan:
-        raise ValueError("Source selection changed; use a new output path")
-    manifest.write_text(json.dumps(plan,indent=2))
+    if manifest.exists():
+        plan=json.loads(manifest.read_text())
+        by_id={r["issue_id"]:r for r in rows}
+        if len(plan)!=500 or len({r["issue_id"] for r in plan})!=500:
+            raise ValueError("Invalid original manifest")
+        selected=[dict(by_id[r["issue_id"]],category=r["category"],split=r["split"]) for r in plan if r["issue_id"] in by_id]
+        if len(selected)!=500:
+            raise ValueError("Original manifest sources no longer eligible; investigate before generation")
+    else:
+        if path.exists():
+            raise ValueError("Existing dataset requires original manifest")
+        selected=select(rows)
+        plan=[{k:r[k] for k in ("issue_id","issue_number","category","split","url")} for r in selected]
+        manifest.write_text(json.dumps(plan,indent=2))
     print(f"Selected {len(selected)} sources; 100 development, 400 heldout. Manifest: {manifest}",flush=True)
     if not a.generate:
         print("Planning only. No model requests sent. Use --generate after cost approval.")
         return
     prior=[json.loads(l) for l in path.read_text().splitlines() if l.strip()] if path.exists() else []
     done={c["id"] for c in prior}
+    expected={str(r["issue_number"]):r for r in plan}
+    if len(done)!=len(prior) or any(c["id"] not in expected or c["split"]!=expected[c["id"]]["split"] or c["sampling_category"]!=expected[c["id"]]["category"] for c in prior):
+        raise ValueError("Existing dataset does not match manifest")
+    usage_log=path.with_suffix(".usage.jsonl")
+    selected=[r for r in selected if str(r["issue_number"]) not in done][:a.max_cases]
     seen={stable(c["title"].strip().lower()+" "+c["description"].strip().lower()) for c in prior}
     client=OpenAI(base_url=settings.azure_openai_endpoint.rstrip("/")+"/",api_key=settings.azure_openai_api_key,timeout=120,max_retries=2)
     for start in range(0,len(selected),20):
         batch=[r for r in selected[start:start+20] if str(r["issue_number"]) not in done]
+        if not batch: continue
         comments=issue_comments_batch([r["issue_id"] for r in batch],12)
         for row in batch:
-            try:
-                case=generate(client,row,comments[row["issue_id"]])
-                digest=stable(case["title"].strip().lower()+" "+case["description"].strip().lower())
-                if digest in seen: raise ValueError("Duplicate query")
-                with path.open("a") as f: f.write(json.dumps(case)+"\n")
-                seen.add(digest)
-                done.add(case["id"])
-                print(f"{len(done)}/500 generated",flush=True)
-            except ValueError as exc:
-                print(f"Rejected {row['issue_number']}: {exc}",flush=True)
+            feedback=""
+            for attempt in range(1,a.attempts+1):
+                try:
+                    case=generate(client,row,comments.get(row["issue_id"],[]),feedback,usage_log)
+                    digest=stable(case["title"].strip().lower()+" "+case["description"].strip().lower())
+                    if digest in seen: raise ValueError("Duplicate query")
+                    with path.open("a") as f:
+                        f.write(json.dumps(case)+"\n")
+                        f.flush()
+                        os.fsync(f.fileno())
+                    seen.add(digest)
+                    done.add(case["id"])
+                    print(f"{len(done)}/500 generated",flush=True)
+                    break
+                except ValueError as exc:
+                    feedback=str(exc)
+                    print(f"Rejected {row['issue_number']} attempt {attempt}: {exc}",flush=True)
     if len(done)!=500:
         raise SystemExit(f"Incomplete dataset: {len(done)}/500. Review rejected sources and rerun.")
     print("500 silver-standard cases generated; independent review required.")
