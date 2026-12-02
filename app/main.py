@@ -6,7 +6,8 @@ import uuid
 import time
 
 log = logging.getLogger('uvicorn.error')
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from .experiment_auth import allowed_experiment
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -32,8 +33,8 @@ def health():
     return {"status": "ok"}
 
 @app.post("/api/analyze")
-def analyze_incident(incident: Incident):
-    if incident.variant != 'baseline' and os.getenv('OPSFORGE_EXPERIMENTS_ENABLED') != 'true':
+def analyze_incident(incident: Incident, request: Request):
+    if incident.variant != 'baseline' and not allowed_experiment(request.headers.get('x-ms-client-principal'), os.getenv('OPSFORGE_BENCHMARK_CLIENT_ID'), os.getenv('OPSFORGE_EXPERIMENTS_ENABLED')):
         raise HTTPException(status_code=403, detail='Experiment variants disabled')
     request_id = uuid.uuid4().hex
     started = time.monotonic()
