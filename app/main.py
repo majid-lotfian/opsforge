@@ -24,7 +24,7 @@ app.add_middleware(
 )
 
 class Incident(BaseModel):
-    variant: Literal['baseline','keyword','complete-evidence','investigator-only','llm-only'] = 'baseline'
+    variant: Literal['baseline','keyword','complete-evidence','investigator-only','llm-only','adaptive'] = 'baseline'
     title: str = Field(min_length=5, max_length=300)
     description: str = Field(min_length=10, max_length=10000)
 
