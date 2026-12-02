@@ -125,6 +125,7 @@ def main():
     p.add_argument("--generate",action="store_true",help="Explicitly authorize billable generation")
     p.add_argument("--attempts",type=int,default=3)
     p.add_argument("--max-cases",type=int,default=500)
+    p.add_argument("--persistent",action="store_true",help="Save checkpoints to Azure Blob Storage")
     a=p.parse_args()
     if not 1 <= a.attempts <= 5 or a.max_cases < 1:
         p.error("Invalid attempt or case limit")
@@ -156,6 +157,12 @@ def main():
     if not a.generate:
         print("Planning only. No model requests sent. Use --generate after cost approval.")
         return
+    if a.persistent:
+        from .restore_evaluation import storage
+        remote = storage()
+        if not manifest.exists():
+            raise ValueError("Restore original manifest first")
+        remote.upload_blob("evaluation/v3/"+manifest.name, manifest.read_bytes(), overwrite=True)
     prior=[json.loads(l) for l in path.read_text().splitlines() if l.strip()] if path.exists() else []
     done={c["id"] for c in prior}
     expected={str(r["issue_number"]):r for r in plan}
@@ -180,6 +187,9 @@ def main():
                         f.write(json.dumps(case)+"\n")
                         f.flush()
                         os.fsync(f.fileno())
+                    if a.persistent:
+                        remote.upload_blob("evaluation/v3/"+usage_log.name, usage_log.read_bytes(), overwrite=True)
+                        remote.upload_blob("evaluation/v3/"+path.name, path.read_bytes(), overwrite=True)
                     seen.add(digest)
                     done.add(case["id"])
                     print(f"{len(done)}/500 generated",flush=True)
