@@ -17,6 +17,7 @@ def main():
     p.add_argument("--variant",required=True)
     p.add_argument("--output",required=True)
     p.add_argument("--execute",action="store_true")
+    p.add_argument("--limit",type=int)
     a=p.parse_args()
     raw=Path(a.cases).read_bytes()
     cases=[c for line in raw.splitlines() if line.strip() for c in [json.loads(line)] if c.get("split")==a.split]
@@ -25,11 +26,23 @@ def main():
         p.error("Expected complete split with unique case IDs")
     if any(not c.get("relevant_issue_numbers") for c in cases):
         p.error("Missing reference issues")
-    meta={"dataset_sha256":hashlib.sha256(raw).hexdigest(),"split":a.split,"variant":a.variant,"url":a.url}
+    if a.limit is not None:
+        if a.split != "development" or not 1 <= a.limit <= len(cases):
+            p.error("Limit is only supported for development runs")
+        cases=sorted(cases,key=lambda c:hashlib.sha256(str(c["id"]).encode()).hexdigest())[:a.limit]
+    meta={"case_ids":[str(c["id"]) for c in cases],"dataset_sha256":hashlib.sha256(raw).hexdigest(),"split":a.split,"variant":a.variant,"url":a.url}
     print(json.dumps({**meta,"cases":len(cases)}),flush=True)
     if not a.execute: return
     token=os.getenv("OPSFORGE_EVAL_TOKEN")
-    if not token: p.error("Set OPSFORGE_EVAL_TOKEN securely before execution")
+    from urllib.parse import urlsplit
+    u=urlsplit(a.url)
+    if u.scheme != "https" and not (u.scheme=="http" and u.hostname in ("localhost","127.0.0.1")):
+        p.error("HTTPS required except for loopback testing")
+    if not token and u.hostname not in ("localhost","127.0.0.1"): p.error("Set OPSFORGE_EVAL_TOKEN securely before execution")
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    opener=urllib.request.build_opener(NoRedirect())
     path=Path(a.output)
     checkpoint=path.with_suffix(".jsonl")
     manifest=path.with_suffix(".manifest.json")
@@ -41,10 +54,10 @@ def main():
     for case in cases:
         cid=str(case["id"])
         if cid in done: continue
-        req=urllib.request.Request(a.url.rstrip("/")+"/api/analyze",data=json.dumps({k:case[k] for k in ("title","description")}).encode(),headers={"Content-Type":"application/json","Authorization":"Bearer "+token},method="POST")
+        req=urllib.request.Request(a.url.rstrip("/")+"/api/analyze",data=json.dumps({k:case[k] for k in ("title","description")}).encode(),headers={"Content-Type":"application/json",**({"Authorization":"Bearer "+token} if token else {})},method="POST")
         start=time.monotonic()
         try:
-            with urllib.request.urlopen(req,timeout=240) as resp:
+            with opener.open(req,timeout=240) as resp:
                 if "application/json" not in resp.headers.get("Content-Type",""): raise RuntimeError("Non-JSON response; check authentication")
                 result=json.load(resp)
         except urllib.error.HTTPError as e:
@@ -67,6 +80,15 @@ def main():
     valid=[r for r in rows if "error" not in r]
     report={**meta,"cases":len(rows),"successful":len(valid),"results":rows,
             "mean":{k:statistics.mean(r[k] for r in valid) for k in ("precision","recall","hit","latency_s")} if valid else {}}
+    report["failure_rate"]=(len(rows)-len(valid))/len(rows) if rows else None
+    if valid:
+        latencies=sorted(r["latency_s"] for r in valid)
+        import math
+        report["median_latency_s"]=statistics.median(latencies)
+        report["p95_latency_s"]=latencies[math.ceil(.95*len(latencies))-1]
+        for key in ("chat_input_tokens","chat_output_tokens"):
+            values=[r.get("metrics",{}).get(key) for r in valid]
+            report[key+"_total"]=sum(values) if all(isinstance(v,(int,float)) for v in values) else None
     path.write_text(json.dumps(report,indent=2))
     print(json.dumps({k:v for k,v in report.items() if k!="results"},indent=2))
 
