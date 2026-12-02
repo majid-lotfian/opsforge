@@ -8,6 +8,32 @@ import statistics
 import time
 import urllib.request
 import urllib.error
+import urllib.parse
+import getpass
+
+class TokenProvider:
+    def __init__(self, opener, secret=None):
+        self.opener=opener
+        self.secret=secret
+        self.token=os.getenv('OPSFORGE_EVAL_TOKEN')
+        self.expires=0
+
+    def get(self, force=False):
+        if self.secret is None:
+            return self.token
+        if force or time.monotonic() >= self.expires-120:
+            started=time.monotonic()
+            data=urllib.parse.urlencode({'client_id':'8f6bdf1c-198c-4304-8305-dce37cddcc21','client_secret':self.secret,'scope':'api://eb300079-4ae6-466c-aaac-2fa070282d6b/.default','grant_type':'client_credentials'}).encode()
+            req=urllib.request.Request('https://login.microsoftonline.com/28136eeb-46e6-49b8-847f-0de687e51daa/oauth2/v2.0/token',data=data,method='POST')
+            try:
+                with self.opener.open(req,timeout=30) as resp:
+                    payload=json.load(resp)
+                self.token=payload['access_token']
+                self.expires=started+int(payload['expires_in'])
+            except Exception:
+                raise SystemExit('Token renewal failed; resume after resolving authentication') from None
+            print('Access token renewed',flush=True)
+        return self.token
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -18,6 +44,7 @@ def main():
     p.add_argument("--output",required=True)
     p.add_argument("--execute",action="store_true")
     p.add_argument("--limit",type=int)
+    p.add_argument("--auto-token",action="store_true",help="Prompt securely for client secret and renew tokens")
     a=p.parse_args()
     raw=Path(a.cases).read_bytes()
     cases=[c for line in raw.splitlines() if line.strip() for c in [json.loads(line)] if c.get("split")==a.split]
@@ -38,11 +65,15 @@ def main():
     u=urlsplit(a.url)
     if u.scheme != "https" and not (u.scheme=="http" and u.hostname in ("localhost","127.0.0.1")):
         p.error("HTTPS required except for loopback testing")
-    if not token and u.hostname not in ("localhost","127.0.0.1"): p.error("Set OPSFORGE_EVAL_TOKEN securely before execution")
+    if not token and not a.auto_token and u.hostname not in ("localhost","127.0.0.1"): p.error("Set OPSFORGE_EVAL_TOKEN securely before execution")
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
     opener=urllib.request.build_opener(NoRedirect())
+    if a.auto_token and (u.hostname != "opsforge-api-dev.orangecliff-adb8f18e.swedencentral.azurecontainerapps.io" or u.scheme != "https" or u.port not in (None,443) or u.username or u.password or u.path not in ("","/") or u.query or u.fragment):
+        p.error("Automatic token renewal requires the configured OpsForge HTTPS endpoint")
+    provider=TokenProvider(opener,getpass.getpass("Benchmark client secret: ") if a.auto_token else None)
+    if a.auto_token and not provider.secret: p.error("Client secret required")
     path=Path(a.output)
     checkpoint=path.with_suffix(".jsonl")
     manifest=path.with_suffix(".manifest.json")
@@ -58,12 +89,20 @@ def main():
     for case in cases:
         cid=str(case["id"])
         if cid in done: continue
+        token=provider.get()
         req=urllib.request.Request(a.url.rstrip("/")+"/api/analyze",data=json.dumps({**{k:case[k] for k in ("title","description")},"variant":a.variant}).encode(),headers={"Content-Type":"application/json",**({"Authorization":"Bearer "+token} if token else {})},method="POST")
         start=time.monotonic()
         try:
-            with opener.open(req,timeout=240) as resp:
-                if "application/json" not in resp.headers.get("Content-Type",""): raise RuntimeError("Non-JSON response; check authentication")
-                result=json.load(resp)
+            for attempt in range(2):
+                try:
+                    with opener.open(req,timeout=240) as resp:
+                        if "application/json" not in resp.headers.get("Content-Type",""): raise RuntimeError("Non-JSON response; check authentication")
+                        result=json.load(resp)
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code != 401 or not a.auto_token or attempt: raise
+                    e.close()
+                    req.add_header("Authorization","Bearer "+provider.get(force=True))
         except urllib.error.HTTPError as e:
             if e.code in (301,302,303,307,308,401,403,429): raise SystemExit(f"Stopped on HTTP {e.code}; resume after resolving")
             row={"case":cid,"error":f"HTTP {e.code}"}
