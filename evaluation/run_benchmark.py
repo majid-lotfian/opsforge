@@ -41,7 +41,7 @@ def main(argv=None, shared_provider=None):
     p.add_argument("--url",required=True)
     p.add_argument("--cases",required=True)
     p.add_argument("--split",choices=["development","heldout"],required=True)
-    p.add_argument("--variant",required=True,choices=["baseline","keyword","complete-evidence","investigator-only","llm-only"])
+    p.add_argument("--variant",required=True,choices=["baseline","keyword","complete-evidence","investigator-only","llm-only","adaptive"])
     p.add_argument("--output",required=True)
     p.add_argument("--execute",action="store_true")
     p.add_argument("--limit",type=int)
