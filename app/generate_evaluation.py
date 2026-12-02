@@ -94,6 +94,22 @@ def generate(client, row, comments, feedback='', usage_log=None):
     if not isinstance(ids,list) or not ids or any(not isinstance(i,str) or i not in excerpts for i in ids):
         raise ValueError("Select valid evidence_ids from the supplied excerpt keys")
     ids=list(dict.fromkeys(ids))
+    # Preserve qualified solution information even when the summary is null.
+    status = case.get("resolution_status")
+    if row["category"] != "ambiguous" and not case.get("expected_resolution") and isinstance(status, dict):
+        solutions = []
+        for key in ("confirmed_fixes", "recommended_fixes", "workarounds"):
+            entries = status.get(key, [])
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if isinstance(entry, dict):
+                    description = entry.get("description") or entry.get("summary")
+                    if isinstance(description, str) and description.strip():
+                        solutions.append(key.replace("_", " ") + ": " + description)
+        if solutions:
+            case["expected_resolution"] = "\n".join(dict.fromkeys(solutions))
+            case["resolution_summary_derived"] = True
     case["evidence_ids"]=ids
     case["evidence_quotes"]=[excerpts[i] for i in ids]
     case["evidence_method"]="complete_source_excerpt_ids_v2"
