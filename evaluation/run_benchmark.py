@@ -14,7 +14,7 @@ def main():
     p.add_argument("--url",required=True)
     p.add_argument("--cases",required=True)
     p.add_argument("--split",choices=["development","heldout"],required=True)
-    p.add_argument("--variant",required=True)
+    p.add_argument("--variant",required=True,choices=["baseline","keyword","complete-evidence","investigator-only"])
     p.add_argument("--output",required=True)
     p.add_argument("--execute",action="store_true")
     p.add_argument("--limit",type=int)
@@ -48,28 +48,37 @@ def main():
     manifest=path.with_suffix(".manifest.json")
     if manifest.exists() and json.loads(manifest.read_text())!=meta:
         p.error("Checkpoint metadata mismatch")
+    if checkpoint.exists() and not manifest.exists():
+        p.error("Checkpoint missing manifest")
     manifest.write_text(json.dumps(meta))
     rows=[json.loads(l) for l in checkpoint.read_text().splitlines() if l.strip()] if checkpoint.exists() else []
     done={r["case"] for r in rows}
+    if len(done)!=len(rows) or not done.issubset(set(meta["case_ids"])):
+        p.error("Invalid checkpoint case IDs")
     for case in cases:
         cid=str(case["id"])
         if cid in done: continue
-        req=urllib.request.Request(a.url.rstrip("/")+"/api/analyze",data=json.dumps({k:case[k] for k in ("title","description")}).encode(),headers={"Content-Type":"application/json",**({"Authorization":"Bearer "+token} if token else {})},method="POST")
+        req=urllib.request.Request(a.url.rstrip("/")+"/api/analyze",data=json.dumps({**{k:case[k] for k in ("title","description")},"variant":a.variant}).encode(),headers={"Content-Type":"application/json",**({"Authorization":"Bearer "+token} if token else {})},method="POST")
         start=time.monotonic()
         try:
             with opener.open(req,timeout=240) as resp:
                 if "application/json" not in resp.headers.get("Content-Type",""): raise RuntimeError("Non-JSON response; check authentication")
                 result=json.load(resp)
         except urllib.error.HTTPError as e:
-            if e.code in (401,403,429): raise SystemExit(f"Stopped on HTTP {e.code}; resume after resolving")
+            if e.code in (301,302,303,307,308,401,403,429): raise SystemExit(f"Stopped on HTTP {e.code}; resume after resolving")
             row={"case":cid,"error":f"HTTP {e.code}"}
         except RuntimeError: raise
         except Exception as e:
             row={"case":cid,"error":type(e).__name__}
         else:
+            if result.get("variant") != a.variant and not (a.variant=="baseline" and "variant" not in result):
+                raise RuntimeError("Backend variant mismatch")
             expected=set(map(str,case["relevant_issue_numbers"]))
             found={str(s["issue_number"]) for s in result.get("sources",[])}
-            row={"case":cid,"precision":len(expected&found)/max(1,len(found)),
+            retrieved=result.get("retrieved_issue_numbers")
+            ranked=list(dict.fromkeys(map(str,retrieved))) if isinstance(retrieved,list) else None
+            retrieval_metrics={} if ranked is None else {"retrieval_hit":int(bool(expected.intersection(ranked))),"retrieval_recall":len(expected.intersection(ranked))/len(expected),"retrieval_precision":len(expected.intersection(ranked))/max(1,len(ranked)),"retrieval_mrr":next((1/(i+1) for i,n in enumerate(ranked) if n in expected),0.0)}
+            row={**retrieval_metrics,"case":cid,"precision":len(expected&found)/max(1,len(found)),
                  "recall":len(expected&found)/len(expected),"hit":int(bool(expected&found)),
                  "latency_s":time.monotonic()-start,"metrics":result.get("metrics",{}),
                  "method":result.get("retrieval_method"),"review_status":result.get("review_status"),
