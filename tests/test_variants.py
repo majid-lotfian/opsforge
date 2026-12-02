@@ -1,12 +1,12 @@
 import unittest
-from app.variants import VARIANTS, lexical_rank
+from app.variants import VARIANTS, lexical_rank, review_reasons
 
 class VariantTests(unittest.TestCase):
     def test_one_factor(self):
         baseline = VARIANTS["baseline"]
         for name, variant in VARIANTS.items():
             differing={k for k in vars(baseline) if getattr(baseline,k)!=getattr(variant,k)}
-            expected={"baseline":set(),"keyword":{"retrieval"},"complete-evidence":{"evidence"},"investigator-only":{"review"},"llm-only":{"retrieval","review"}}
+            expected={"baseline":set(),"adaptive":{"adaptive"},"keyword":{"retrieval"},"complete-evidence":{"evidence"},"investigator-only":{"review"},"llm-only":{"retrieval","review"}}
             self.assertIn(name,expected)
             self.assertEqual(differing,expected[name])
 
@@ -15,3 +15,11 @@ class VariantTests(unittest.TestCase):
                 {"issue_id":2,"title":"scheduler","body":""},
                 {"issue_id":3,"title":"other","body":""}]
         self.assertEqual([r["issue_id"] for r in lexical_rank(rows, ["scheduler"])], [2,1])
+
+    def test_adaptive_gate(self):
+        evidence=[{"issue_number":1}]
+        result={"severity":"low","confidence":"high","likely_causes":[{"supporting_issue_numbers":[1]}],"missing_information":[],"recommended_steps":["Check logs"]}
+        self.assertEqual(review_reasons(result,evidence,"full_corpus_semantic"),[])
+        self.assertIn("severity",review_reasons({**result,"severity":"high"},evidence,"full_corpus_semantic"))
+        self.assertIn("unsupported_top_hypothesis",review_reasons(result,[],"full_corpus_semantic"))
+        self.assertIn("confidence",review_reasons({**result,"confidence":"low"},evidence,"full_corpus_semantic"))
