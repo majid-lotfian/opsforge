@@ -10,6 +10,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 import getpass
+import sys
 
 class TokenProvider:
     def __init__(self, opener, secret=None):
@@ -35,7 +36,7 @@ class TokenProvider:
             print('Access token renewed',flush=True)
         return self.token
 
-def main():
+def main(argv=None, shared_provider=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--url",required=True)
     p.add_argument("--cases",required=True)
@@ -45,7 +46,7 @@ def main():
     p.add_argument("--execute",action="store_true")
     p.add_argument("--limit",type=int)
     p.add_argument("--auto-token",action="store_true",help="Prompt securely for client secret and renew tokens")
-    a=p.parse_args()
+    a=p.parse_args(argv)
     raw=Path(a.cases).read_bytes()
     cases=[c for line in raw.splitlines() if line.strip() for c in [json.loads(line)] if c.get("split")==a.split]
     ids=[str(c["id"]) for c in cases]
@@ -72,7 +73,7 @@ def main():
     opener=urllib.request.build_opener(NoRedirect())
     if a.auto_token and (u.hostname != "opsforge-api-dev.orangecliff-adb8f18e.swedencentral.azurecontainerapps.io" or u.scheme != "https" or u.port not in (None,443) or u.username or u.password or u.path not in ("","/") or u.query or u.fragment):
         p.error("Automatic token renewal requires the configured OpsForge HTTPS endpoint")
-    provider=TokenProvider(opener,getpass.getpass("Benchmark client secret: ") if a.auto_token else None)
+    provider=shared_provider or TokenProvider(opener,getpass.getpass("Benchmark client secret: ") if a.auto_token else None)
     if a.auto_token and not provider.secret: p.error("Client secret required")
     path=Path(a.output)
     checkpoint=path.with_suffix(".jsonl")
@@ -140,5 +141,26 @@ def main():
     path.write_text(json.dumps(report,indent=2))
     print(json.dumps({k:v for k,v in report.items() if k!="results"},indent=2))
 
+def batch():
+    p=argparse.ArgumentParser(description="Run remaining development pilots with one credential prompt")
+    p.add_argument("--url",required=True)
+    p.add_argument("--cases",required=True)
+    p.add_argument("--output-dir",default="benchmarks")
+    a=p.parse_args(sys.argv[2:])
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    secret=getpass.getpass("Benchmark client secret: ")
+    if not secret: p.error("Client secret required")
+    provider=TokenProvider(urllib.request.build_opener(NoRedirect()),secret)
+    del secret
+    for variant in ("complete-evidence","investigator-only"):
+        print(f"===== Starting {variant} benchmark =====",flush=True)
+        main(["--url",a.url,"--cases",a.cases,"--split","development","--variant",variant,"--limit","10","--output",str(Path(a.output_dir)/f"v3-{variant}-pilot.json"),"--auto-token","--execute"],shared_provider=provider)
+
 if __name__=="__main__":
-    main()
+    if sys.argv[1:2]==["batch"]:
+        batch()
+    else:
+        main()
+
