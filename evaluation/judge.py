@@ -28,7 +28,7 @@ def main():
     raw=Path(a.reviews).read_bytes()
     rows=json.loads(raw)
     ids=[r["review_id"] for r in rows]
-    if len(rows)!=40 or len(set(ids))!=40: p.error("Expected 40 unique pilot reviews")
+    if not rows or len(set(ids))!=len(rows): p.error("Expected nonempty unique reviews")
     out=Path(a.output)
     checkpoint=out.with_suffix(".jsonl")
     manifest=out.with_suffix(".manifest.json")

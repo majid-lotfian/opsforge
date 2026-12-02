@@ -12,7 +12,7 @@ import urllib.parse
 import getpass
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 
 class TokenProvider:
     def __init__(self, opener, secret=None):
@@ -86,7 +86,7 @@ def main(argv=None, shared_provider=None):
     path=Path(a.output)
     checkpoint=path.with_suffix(".jsonl")
     manifest=path.with_suffix(".manifest.json")
-    if manifest.exists() and json.loads(manifest.read_text())!=meta:
+    if manifest.exists() and {"workers":1, **json.loads(manifest.read_text())}!=meta:
         p.error("Checkpoint metadata mismatch")
     if checkpoint.exists() and not manifest.exists():
         p.error("Checkpoint missing manifest")
@@ -133,13 +133,21 @@ def main(argv=None, shared_provider=None):
         return row
     pending=[c for c in cases if str(c["id"]) not in done]
     with ThreadPoolExecutor(max_workers=a.workers) as pool:
-        for row in pool.map(run_case,pending):
-            with checkpoint.open("a") as f:
-                f.write(json.dumps(row)+"\n")
-                f.flush()
-                os.fsync(f.fileno())
-            rows.append(row)
-            print(f"{len(rows)}/{len(cases)} completed: {row['case']}",flush=True)
+        iterator=iter(pending)
+        active={pool.submit(run_case,c) for c in [next(iterator,None) for _ in range(a.workers)] if c is not None}
+        while active:
+            finished,active=wait(active,return_when=FIRST_COMPLETED)
+            for future in finished:
+                row=future.result()
+                with checkpoint.open("a") as f:
+                    f.write(json.dumps(row)+"\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+                rows.append(row)
+                print(f"{len(rows)}/{len(cases)} completed: {row['case']}",flush=True)
+            for _ in finished:
+                case=next(iterator,None)
+                if case is not None: active.add(pool.submit(run_case,case))
     valid=[r for r in rows if "error" not in r]
     report={**meta,"cases":len(rows),"successful":len(valid),"results":rows,
             "mean":{k:statistics.mean(r[k] for r in valid) for k in ("precision","recall","hit","latency_s")} if valid else {}}
@@ -163,7 +171,15 @@ def batch():
     p.add_argument("--url",required=True)
     p.add_argument("--cases",required=True)
     p.add_argument("--output-dir",default="benchmarks")
+    p.add_argument("--variants",nargs="+",choices=["baseline","keyword","complete-evidence","investigator-only","llm-only","adaptive"],default=["complete-evidence","investigator-only"])
+    p.add_argument("--split",choices=["development","heldout"],default="development")
+    p.add_argument("--limit",type=int)
+    p.add_argument("--workers",type=int,choices=range(1,5),default=1)
+    p.add_argument("--tag",default="pilot")
     a=p.parse_args(sys.argv[2:])
+    if a.split=="heldout" and a.limit is not None: p.error("No heldout limit")
+    if not a.tag.replace("-","").replace("_","").isalnum(): p.error("Invalid tag")
+    Path(a.output_dir).mkdir(parents=True,exist_ok=True)
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
@@ -171,9 +187,9 @@ def batch():
     if not secret: p.error("Client secret required")
     provider=TokenProvider(urllib.request.build_opener(NoRedirect()),secret)
     del secret
-    for variant in ("complete-evidence","investigator-only"):
+    for variant in a.variants:
         print(f"===== Starting {variant} benchmark =====",flush=True)
-        main(["--url",a.url,"--cases",a.cases,"--split","development","--variant",variant,"--limit","10","--output",str(Path(a.output_dir)/f"v3-{variant}-pilot.json"),"--auto-token","--execute"],shared_provider=provider)
+        main(["--url",a.url,"--cases",a.cases,"--split",a.split,"--variant",variant,"--workers",str(a.workers),"--output",str(Path(a.output_dir)/f"v3-{variant}-{a.tag}.json"),"--auto-token","--execute",*(["--limit",str(a.limit or 10)] if a.split=="development" and (a.limit is not None or a.tag=="pilot") else [])],shared_provider=provider)
 
 if __name__=="__main__":
     if sys.argv[1:2]==["batch"]:
