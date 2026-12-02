@@ -1,13 +1,18 @@
 """Restore the original evaluation manifest safely after replica replacement."""
 import argparse
-import getpass
 import hashlib
 import json
 import tarfile
-import urllib.request
+from azure.identity import ManagedIdentityCredential
+from azure.storage.blob import ContainerClient
+from azure.core.exceptions import ResourceNotFoundError
 from pathlib import Path
 
 DIGEST = "0c71c656cbe7f8f55cdbaa2c9247c5b946dffbc1cebcf9ce5c1e4aa4a29fca93"
+
+def storage():
+    return ContainerClient("https://opsforgestorage.blob.core.windows.net",
+                           "incidents-raw", credential=ManagedIdentityCredential())
 
 def main():
     p = argparse.ArgumentParser()
@@ -15,10 +20,9 @@ def main():
     a = p.parse_args()
     archive = Path("/tmp/opsforge-evaluation-final.tar.gz")
     if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != DIGEST:
-        url = getpass.getpass("Read-only archive SAS URL: ")
         temporary = archive.with_suffix(".partial")
         try:
-            urllib.request.urlretrieve(url, temporary)
+            temporary.write_bytes(storage().download_blob("evaluation/opsforge-evaluation-final.tar.gz").readall())
             if hashlib.sha256(temporary.read_bytes()).hexdigest() != DIGEST:
                 raise ValueError("Archive checksum mismatch")
             temporary.replace(archive)
@@ -40,6 +44,14 @@ def main():
         raise ValueError("Existing output without manifest; investigate")
     if not manifest.exists():
         manifest.write_bytes(data)
+    for local in (output, output.with_suffix(".usage.jsonl")):
+        try:
+            data = storage().download_blob("evaluation/v3/" + local.name).readall()
+        except ResourceNotFoundError:
+            continue
+        if local.exists() and local.read_bytes() != data:
+            raise ValueError("Local and remote checkpoints differ; investigate")
+        local.write_bytes(data)
     print("Archive verified; original manifest ready:", manifest, flush=True)
 
 if __name__ == "__main__":
