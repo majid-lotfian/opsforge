@@ -8,6 +8,7 @@ class Variant:
 
 VARIANTS = {
     "baseline": Variant(),
+    "llm-only": Variant(retrieval="none", review=False),
     "keyword": Variant(retrieval="keyword"),
     "complete-evidence": Variant(evidence="complete"),
     "investigator-only": Variant(review=False),
