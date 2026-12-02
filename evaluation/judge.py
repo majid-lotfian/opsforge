@@ -16,6 +16,8 @@ Do not require a definitive diagnosis where evidence is uncertain. Distinguish p
 Groundedness here means consistency with supplied reference excerpts ONLY, not verification of all cited sources. Return null if insufficient excerpts to assess it.
 Return null for root_cause or resolution if the corresponding reference is missing or not a nonempty string, and diagnostics if no required steps are supplied.
 Return JSON with scores (all five keys) and notes (brief explanation of each score). Do not infer the method identity."""
+SCHEMA={"type":"object","properties":{"scores":{"type":"object","properties":{d:{"type":["integer","null"],"enum":[0,1,2,None]} for d in DIMENSIONS},"required":list(DIMENSIONS),"additionalProperties":False},"notes":{"type":"string"}},"required":["scores","notes"],"additionalProperties":False}
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--reviews",required=True)
@@ -45,15 +47,23 @@ def main():
     opener=urllib.request.build_opener(NoRedirect())
     for row in rows:
         if row["review_id"] in seen: continue
-        payload={"model":"opsforge-chat","response_format":{"type":"json_object"},"max_completion_tokens":4000,"messages":[{"role":"system","content":PROMPT},{"role":"user","content":json.dumps({k:row[k] for k in ("incident","reference","answer")})}]}
-        req=urllib.request.Request("https://opsforge-ai-sweden.openai.azure.com/openai/v1/chat/completions",data=json.dumps(payload).encode(),headers={"api-key":key,"Content-Type":"application/json"})
-        try:
-            with opener.open(req,timeout=240) as resp: result=json.load(resp)
-        except urllib.error.HTTPError as e:
-            raise SystemExit(f"Stopped on HTTP {e.code}; resume after resolving") from None
-        verdict=json.loads(result["choices"][0]["message"]["content"])
-        scores=verdict["scores"]
-        if set(scores)!=set(DIMENSIONS) or any(v is not None and (type(v) is not int or v not in (0,1,2)) for v in scores.values()): raise ValueError("Invalid judge scores")
+        payload={"model":"opsforge-chat","response_format":{"type":"json_schema","json_schema":{"name":"incident_evaluation","strict":True,"schema":SCHEMA}},"max_completion_tokens":8000,"messages":[{"role":"system","content":PROMPT},{"role":"user","content":json.dumps({k:row[k] for k in ("incident","reference","answer")})}]}
+        for attempt in range(3):
+            req=urllib.request.Request("https://opsforge-ai-sweden.openai.azure.com/openai/v1/chat/completions",data=json.dumps(payload).encode(),headers={"api-key":key,"Content-Type":"application/json"})
+            try:
+                with opener.open(req,timeout=240) as resp: result=json.load(resp)
+            except urllib.error.HTTPError as e:
+                raise SystemExit(f"Stopped on HTTP {e.code}; resume after resolving") from None
+            try:
+                choice=result["choices"][0]
+                if choice.get("finish_reason")!="stop": raise ValueError("Incomplete response")
+                verdict=json.loads(choice["message"]["content"])
+                scores=verdict["scores"]
+                if set(scores)!=set(DIMENSIONS) or any(v is not None and (type(v) is not int or v not in (0,1,2)) for v in scores.values()) or not isinstance(verdict["notes"],str): raise ValueError("Invalid judge scores")
+                break
+            except (KeyError,TypeError,ValueError,IndexError):
+                print(f"Invalid judge response for {row['review_id']}; attempt {attempt+1}/3",flush=True)
+                if attempt==2: raise SystemExit("Judge validation failed; checkpoint preserved") from None
         for d in ("root_cause","resolution"):
             ref=row["reference"].get("expected_"+d)
             if not isinstance(ref,str) or not ref.strip(): scores[d]=None
