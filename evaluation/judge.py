@@ -4,6 +4,7 @@ import getpass
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 import urllib.request
 import urllib.error
@@ -53,7 +54,19 @@ def main():
             try:
                 with opener.open(req,timeout=240) as resp: result=json.load(resp)
             except urllib.error.HTTPError as e:
-                raise SystemExit(f"Stopped on HTTP {e.code}; resume after resolving") from None
+                if e.code not in (408,429,500,502,503,504) or attempt==2:
+                    raise SystemExit(f"Stopped on HTTP {e.code}; checkpoint preserved") from None
+                retry_after=e.headers.get("Retry-After","")
+                delay=max(15*2**attempt,int(retry_after) if retry_after.isdigit() else 0)
+                print(f"HTTP {e.code}; retrying in {delay}s",flush=True)
+                time.sleep(delay)
+                continue
+            except (urllib.error.URLError,TimeoutError):
+                if attempt==2: raise SystemExit("Network failure; checkpoint preserved") from None
+                delay=15*2**attempt
+                print(f"Network failure; retrying in {delay}s",flush=True)
+                time.sleep(delay)
+                continue
             try:
                 choice=result["choices"][0]
                 if choice.get("finish_reason")!="stop": raise ValueError("Incomplete response")
