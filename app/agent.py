@@ -11,7 +11,7 @@ from openai import OpenAI
 from .config import settings
 from .data import search_issues, issue_comments_batch, issue_comments_all, index_is_complete, vector_search_issues
 from .evidence import source_excerpts, evidence_batches
-from .variants import VARIANTS, lexical_rank, SkipReview
+from .variants import VARIANTS, lexical_rank, SkipReview, review_reasons
 
 log = logging.getLogger(__name__)
 client = OpenAI(
@@ -211,8 +211,9 @@ def analyze(title: str, description: str, variant: str = 'baseline') -> dict:
     # A separate evidence-review agent checks the investigator's hypotheses.
     review_status = "completed"
     review_usage = None
+    gate_reasons = review_reasons(result, evidence, retrieval_method) if options.adaptive else []
     try:
-        if not options.review:
+        if not options.review or (options.adaptive and not gate_reasons):
             raise SkipReview()
         review = client.chat.completions.create(
             model=settings.azure_openai_deployment,
@@ -256,6 +257,7 @@ def analyze(title: str, description: str, variant: str = 'baseline') -> dict:
     result["retrieval_method"] = retrieval_method
     result["vector_status"] = vector_status
     result["review_status"] = review_status
+    result["review_gate_reasons"] = gate_reasons
     usages = [u for u in (response.usage, review_usage, *selection_usages) if u is not None]
     result["metrics"] = {
         "embedding_tokens": embedding_tokens,
