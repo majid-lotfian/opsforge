@@ -5,8 +5,10 @@ class VariantTests(unittest.TestCase):
     def test_one_factor(self):
         baseline = VARIANTS["baseline"]
         for name, variant in VARIANTS.items():
-            if name != "baseline":
-                self.assertEqual(sum(a != b for a,b in zip(vars(baseline).values(), vars(variant).values())), 1)
+            differing={k for k in vars(baseline) if getattr(baseline,k)!=getattr(variant,k)}
+            expected={"baseline":set(),"keyword":{"retrieval"},"complete-evidence":{"evidence"},"investigator-only":{"review"},"llm-only":{"retrieval","review"}}
+            self.assertIn(name,expected)
+            self.assertEqual(differing,expected[name])
 
     def test_lexical_rank(self):
         rows = [{"issue_id":1,"title":"other","body":"scheduler"},
