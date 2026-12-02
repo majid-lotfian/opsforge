@@ -119,7 +119,10 @@ def analyze(title: str, description: str, variant: str = 'baseline') -> dict:
     retrieval_method = "no_matches"
     vector_status = "not_attempted"
     try:
-        if options.retrieval == 'keyword':
+        if options.retrieval == 'none':
+            vector_status = 'disabled'
+            retrieval_method = 'none'
+        elif options.retrieval == 'keyword':
             vector_status = 'disabled'
         elif index_is_complete():
             vector_status = "searching"
@@ -146,7 +149,7 @@ def analyze(title: str, description: str, variant: str = 'baseline') -> dict:
         vector_status = "error:" + type(exc).__name__
         log.exception("Full-corpus vector retrieval failed; using hybrid fallback")
 
-    if not selected:
+    if not selected and options.retrieval != 'none':
         candidates = {}
         for term in _terms(title, description):
             for row in search_issues(term, 12):
@@ -159,7 +162,7 @@ def analyze(title: str, description: str, variant: str = 'baseline') -> dict:
             embedding_tokens = None
     evidence = []
     ids = [issue["issue_id"] for issue in selected]
-    grouped_comments = issue_comments_all(ids) if options.evidence == "complete" else issue_comments_batch(ids, 12)
+    grouped_comments = (issue_comments_all(ids) if options.evidence == "complete" else issue_comments_batch(ids, 12)) if ids else {}
     for issue in selected:
         comments = grouped_comments[issue["issue_id"]]
         if options.evidence == "complete":
