@@ -41,7 +41,7 @@ def main(argv=None, shared_provider=None):
     p.add_argument("--url",required=True)
     p.add_argument("--cases",required=True)
     p.add_argument("--split",choices=["development","heldout"],required=True)
-    p.add_argument("--variant",required=True,choices=["baseline","keyword","complete-evidence","investigator-only"])
+    p.add_argument("--variant",required=True,choices=["baseline","keyword","complete-evidence","investigator-only","llm-only"])
     p.add_argument("--output",required=True)
     p.add_argument("--execute",action="store_true")
     p.add_argument("--limit",type=int)
@@ -129,6 +129,9 @@ def main(argv=None, shared_provider=None):
     valid=[r for r in rows if "error" not in r]
     report={**meta,"cases":len(rows),"successful":len(valid),"results":rows,
             "mean":{k:statistics.mean(r[k] for r in valid) for k in ("precision","recall","hit","latency_s")} if valid else {}}
+    for k in ("retrieval_hit","retrieval_recall","retrieval_precision","retrieval_mrr"):
+        values=[r[k] for r in valid if k in r]
+        report["mean"][k]=statistics.mean(values) if values else None
     report["failure_rate"]=(len(rows)-len(valid))/len(rows) if rows else None
     if valid:
         latencies=sorted(r["latency_s"] for r in valid)
