@@ -13,13 +13,16 @@ def audit(cases):
         if cid in ids:
             raise ValueError("Duplicate case ID: "+cid)
         ids.add(cid)
-        for group in ("all", "split:"+str(c.get("split")), "category:"+str(c.get("category"))):
+        category=c.get("sampling_category") or c.get("category")
+        if not category:
+            flags.append({"id":cid,"reason":"missing sampling category"})
+        for group in ("all", "split:"+str(c.get("split")), "category:"+str(category)):
             counts=groups[group]
             counts["cases"]+=1
             for key in ("expected_root_cause","expected_resolution"):
                 counts[key+"_present"]+=int(bool(c.get(key)))
             counts["both_present"]+=int(bool(c.get("expected_root_cause") and c.get("expected_resolution")))
-        if c.get("category")=="ambiguous" and (c.get("expected_root_cause") or c.get("expected_resolution")):
+        if category=="ambiguous" and (c.get("expected_root_cause") or c.get("expected_resolution")):
             flags.append({"id":cid,"reason":"ambiguous case has definitive label; review"})
         if not isinstance(c.get("resolution_status"),dict):
             flags.append({"id":cid,"reason":"missing or non-object resolution status"})
