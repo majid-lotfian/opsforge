@@ -11,6 +11,8 @@ import urllib.error
 import urllib.parse
 import getpass
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 class TokenProvider:
     def __init__(self, opener, secret=None):
@@ -18,8 +20,13 @@ class TokenProvider:
         self.secret=secret
         self.token=os.getenv('OPSFORGE_EVAL_TOKEN')
         self.expires=0
+        self.lock=threading.Lock()
 
     def get(self, force=False):
+        with self.lock:
+            return self._get(force)
+
+    def _get(self, force=False):
         if self.secret is None:
             return self.token
         if force or time.monotonic() >= self.expires-120:
@@ -46,6 +53,7 @@ def main(argv=None, shared_provider=None):
     p.add_argument("--execute",action="store_true")
     p.add_argument("--limit",type=int)
     p.add_argument("--auto-token",action="store_true",help="Prompt securely for client secret and renew tokens")
+    p.add_argument("--workers",type=int,choices=range(1,5),default=1)
     a=p.parse_args(argv)
     raw=Path(a.cases).read_bytes()
     cases=[c for line in raw.splitlines() if line.strip() for c in [json.loads(line)] if c.get("split")==a.split]
@@ -58,7 +66,7 @@ def main(argv=None, shared_provider=None):
         if a.split != "development" or not 1 <= a.limit <= len(cases):
             p.error("Limit is only supported for development runs")
         cases=sorted(cases,key=lambda c:hashlib.sha256(str(c["id"]).encode()).hexdigest())[:a.limit]
-    meta={"case_ids":[str(c["id"]) for c in cases],"dataset_sha256":hashlib.sha256(raw).hexdigest(),"split":a.split,"variant":a.variant,"url":a.url}
+    meta={"workers":a.workers,"case_ids":[str(c["id"]) for c in cases],"dataset_sha256":hashlib.sha256(raw).hexdigest(),"split":a.split,"variant":a.variant,"url":a.url}
     print(json.dumps({**meta,"cases":len(cases)}),flush=True)
     if not a.execute: return
     token=os.getenv("OPSFORGE_EVAL_TOKEN")
@@ -87,9 +95,8 @@ def main(argv=None, shared_provider=None):
     done={r["case"] for r in rows}
     if len(done)!=len(rows) or not done.issubset(set(meta["case_ids"])):
         p.error("Invalid checkpoint case IDs")
-    for case in cases:
+    def run_case(case):
         cid=str(case["id"])
-        if cid in done: continue
         token=provider.get()
         req=urllib.request.Request(a.url.rstrip("/")+"/api/analyze",data=json.dumps({**{k:case[k] for k in ("title","description")},"variant":a.variant}).encode(),headers={"Content-Type":"application/json",**({"Authorization":"Bearer "+token} if token else {})},method="POST")
         start=time.monotonic()
@@ -123,9 +130,16 @@ def main(argv=None, shared_provider=None):
                  "latency_s":time.monotonic()-start,"metrics":result.get("metrics",{}),
                  "method":result.get("retrieval_method"),"review_status":result.get("review_status"),
                  "expected":sorted(expected),"cited":sorted(found),"investigation":result}
-        with checkpoint.open("a") as f: f.write(json.dumps(row)+"\n")
-        rows.append(row)
-        print(f"{len(rows)}/{len(cases)} completed: {cid}",flush=True)
+        return row
+    pending=[c for c in cases if str(c["id"]) not in done]
+    with ThreadPoolExecutor(max_workers=a.workers) as pool:
+        for row in pool.map(run_case,pending):
+            with checkpoint.open("a") as f:
+                f.write(json.dumps(row)+"\n")
+                f.flush()
+                os.fsync(f.fileno())
+            rows.append(row)
+            print(f"{len(rows)}/{len(cases)} completed: {row['case']}",flush=True)
     valid=[r for r in rows if "error" not in r]
     report={**meta,"cases":len(rows),"successful":len(valid),"results":rows,
             "mean":{k:statistics.mean(r[k] for r in valid) for k in ("precision","recall","hit","latency_s")} if valid else {}}
