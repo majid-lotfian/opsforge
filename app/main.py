@@ -11,6 +11,7 @@ from .experiment_auth import allowed_experiment
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from openai import RateLimitError
 from .agent import analyze
 from .config import settings
 
@@ -43,6 +44,10 @@ def analyze_incident(incident: Incident, request: Request):
         result['request_id'] = request_id
         log.info('investigation id=%s duration_ms=%d method=%s', request_id, (time.monotonic()-started)*1000, result.get('retrieval_method'))
         return result
+    except RateLimitError as exc:
+        log.warning('investigation throttled id=%s', request_id)
+        retry = exc.response.headers.get("retry-after", "30")
+        raise HTTPException(status_code=429, detail="Downstream rate limit", headers={"Retry-After": retry if retry.isdigit() else "30"}) from exc
     except Exception as exc:
         log.error('investigation failed id=%s error_type=%s', request_id, type(exc).__name__)
         # Never leak Azure/Databricks credentials or raw connector exceptions to callers.

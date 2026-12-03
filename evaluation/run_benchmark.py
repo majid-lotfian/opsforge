@@ -12,6 +12,7 @@ import urllib.parse
 import getpass
 import sys
 import threading
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 
 class TokenProvider:
@@ -43,7 +44,28 @@ class TokenProvider:
             print('Access token renewed',flush=True)
         return self.token
 
+@contextmanager
+def campaign_lock(directory):
+    lock = Path(directory) / ".benchmark-running"
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        raise SystemExit(f"Benchmark lock exists: {lock}; verify no writer is active before removing it") from None
+    try:
+        yield
+    finally:
+        lock.rmdir()
+
 def main(argv=None, shared_provider=None):
+    if shared_provider is not None:
+        return run(argv, shared_provider)
+    args = sys.argv[1:] if argv is None else argv
+    if "--execute" not in args or "--output" not in args:
+        return run(argv, shared_provider)
+    with campaign_lock(Path(args[args.index("--output")+1]).parent):
+        return run(argv, shared_provider)
+
+def run(argv=None, shared_provider=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--url",required=True)
     p.add_argument("--cases",required=True)
@@ -100,14 +122,22 @@ def main(argv=None, shared_provider=None):
         token=provider.get()
         req=urllib.request.Request(a.url.rstrip("/")+"/api/analyze",data=json.dumps({**{k:case[k] for k in ("title","description")},"variant":a.variant}).encode(),headers={"Content-Type":"application/json",**({"Authorization":"Bearer "+token} if token else {})},method="POST")
         start=time.monotonic()
+        retries=[]
         try:
-            for attempt in range(2):
+            for attempt in range(4):
                 try:
                     with opener.open(req,timeout=240) as resp:
                         if "application/json" not in resp.headers.get("Content-Type",""): raise RuntimeError("Non-JSON response; check authentication")
                         result=json.load(resp)
                     break
                 except urllib.error.HTTPError as e:
+                    if e.code == 429 and attempt < 3:
+                        delay = min(120, max(15 * 2**attempt, float(e.headers.get("Retry-After", "0")) if e.headers.get("Retry-After", "").isdigit() else 0))
+                        e.close()
+                        retries.append(delay)
+                        print(f"Rate limited: {cid}; waiting {delay}s", flush=True)
+                        time.sleep(delay)
+                        continue
                     if e.code != 401 or not a.auto_token or attempt: raise
                     e.close()
                     req.add_header("Authorization","Bearer "+provider.get(force=True))
@@ -130,6 +160,7 @@ def main(argv=None, shared_provider=None):
                  "latency_s":time.monotonic()-start,"metrics":result.get("metrics",{}),
                  "method":result.get("retrieval_method"),"review_status":result.get("review_status"),
                  "expected":sorted(expected),"cited":sorted(found),"investigation":result}
+        row['rate_limit_delays_s']=retries
         return row
     pending=[c for c in cases if str(c["id"]) not in done]
     with ThreadPoolExecutor(max_workers=a.workers) as pool:
@@ -187,9 +218,10 @@ def batch():
     if not secret: p.error("Client secret required")
     provider=TokenProvider(urllib.request.build_opener(NoRedirect()),secret)
     del secret
-    for variant in a.variants:
-        print(f"===== Starting {variant} benchmark =====",flush=True)
-        main(["--url",a.url,"--cases",a.cases,"--split",a.split,"--variant",variant,"--workers",str(a.workers),"--output",str(Path(a.output_dir)/f"v3-{variant}-{a.tag}.json"),"--auto-token","--execute",*(["--limit",str(a.limit or 10)] if a.split=="development" and (a.limit is not None or a.tag=="pilot") else [])],shared_provider=provider)
+    with campaign_lock(a.output_dir):
+        for variant in a.variants:
+            print(f"===== Starting {variant} benchmark =====",flush=True)
+            main(["--url",a.url,"--cases",a.cases,"--split",a.split,"--variant",variant,"--workers",str(a.workers),"--output",str(Path(a.output_dir)/f"v3-{variant}-{a.tag}.json"),"--auto-token","--execute",*(["--limit",str(a.limit or 10)] if a.split=="development" and (a.limit is not None or a.tag=="pilot") else [])],shared_provider=provider)
 
 if __name__=="__main__":
     if sys.argv[1:2]==["batch"]:
