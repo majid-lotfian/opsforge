@@ -6,10 +6,12 @@ class Variant:
     evidence: str = "legacy"
     review: bool = True
     adaptive: bool = False
+    optimized: bool = False
 
 VARIANTS = {
     "baseline": Variant(),
     "adaptive": Variant(adaptive=True),
+    "optimized": Variant(adaptive=True, optimized=True),
     "llm-only": Variant(retrieval="none", review=False),
     "keyword": Variant(retrieval="keyword"),
     "complete-evidence": Variant(evidence="complete"),
@@ -40,4 +42,11 @@ def review_reasons(result, evidence, retrieval_method):
     if not isinstance(cited,list) or not cited or not all(str(n) in allowed for n in cited): reasons.append("unsupported_top_hypothesis")
     if result.get("missing_information") or not isinstance(result.get("missing_information"),list): reasons.append("missing_information")
     if not result.get("recommended_steps"): reasons.append("missing_steps")
+    return reasons
+
+
+def optimized_reasons(result, evidence, retrieval_method):
+    reasons=review_reasons(result,evidence,retrieval_method)
+    if result.get("confidence")=="medium": reasons=[r for r in reasons if r!="confidence"]
+    if isinstance(result.get("missing_information"),list): reasons=[r for r in reasons if r!="missing_information"]
     return reasons

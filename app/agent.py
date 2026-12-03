@@ -11,7 +11,7 @@ from openai import OpenAI
 from .config import settings
 from .data import search_issues, issue_comments_batch, issue_comments_all, index_is_complete, vector_search_issues
 from .evidence import source_excerpts, evidence_batches
-from .variants import VARIANTS, lexical_rank, SkipReview, review_reasons
+from .variants import VARIANTS, lexical_rank, SkipReview, review_reasons, optimized_reasons
 
 log = logging.getLogger(__name__)
 client = OpenAI(
@@ -114,6 +114,8 @@ def analyze(title: str, description: str, variant: str = 'baseline') -> dict:
     options = VARIANTS[variant]
     embedding_tokens = 0
     selection_usages = []
+    expanded = False
+    timings = {}
     started = time.monotonic()
     selected = []
     retrieval_method = "no_matches"
@@ -160,6 +162,7 @@ def analyze(title: str, description: str, variant: str = 'baseline') -> dict:
         else:
             selected, retrieval_method = _rank_candidates(title, description, list(candidates.values()))
             embedding_tokens = None
+    timings["search_ms"] = round((time.monotonic()-started)*1000)
     evidence = []
     ids = [issue["issue_id"] for issue in selected]
     grouped_comments = (issue_comments_all(ids) if options.evidence == "complete" else issue_comments_batch(ids, 12)) if ids else {}
@@ -211,7 +214,16 @@ def analyze(title: str, description: str, variant: str = 'baseline') -> dict:
     # A separate evidence-review agent checks the investigator's hypotheses.
     review_status = "completed"
     review_usage = None
-    gate_reasons = review_reasons(result, evidence, retrieval_method) if options.adaptive else []
+    gate_reasons = (optimized_reasons if options.optimized else review_reasons)(result, evidence, retrieval_method) if options.adaptive else []
+    # Expand only for weak hypotheses; cap additional context to two sources.
+    if options.optimized and selected and any(r in gate_reasons for r in ("confidence","unsupported_top_hypothesis")):
+        extra = issue_comments_all([i["issue_id"] for i in selected[:2]])
+        for issue, item in zip(selected[:2], evidence[:2]):
+            comments = extra[issue["issue_id"]]
+            item["additional_comments"] = [{"body":(c["body"] or "")[:1200],"url":c["url"]} for c in comments[-12:]]
+            grouped_comments[issue["issue_id"]] = comments
+        expanded = True
+        gate_reasons.append("expanded_evidence")
     try:
         if not options.review or (options.adaptive and not gate_reasons):
             raise SkipReview()
@@ -229,7 +241,7 @@ def analyze(title: str, description: str, variant: str = 'baseline') -> dict:
             raise ValueError("Incomplete review")
         result = revised
     except SkipReview:
-        review_status = "disabled"
+        review_status = "gated_skip" if options.adaptive else "disabled"
     except Exception:
         review_status = "unavailable"
         log.warning("Independent review unavailable; returning initial investigation")
@@ -258,8 +270,11 @@ def analyze(title: str, description: str, variant: str = 'baseline') -> dict:
     result["vector_status"] = vector_status
     result["review_status"] = review_status
     result["review_gate_reasons"] = gate_reasons
+    result["evidence_expanded"] = expanded
     usages = [u for u in (response.usage, review_usage, *selection_usages) if u is not None]
     result["metrics"] = {
+        **timings,
+        "comments_ms": retrieval_ms - timings["search_ms"],
         "embedding_tokens": embedding_tokens,
         "evidence_selection_calls": len(selection_usages),
         "comments_loaded": sum(len(c) for c in grouped_comments.values()),
