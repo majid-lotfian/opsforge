@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from pathlib import Path
 import urllib.request
 import urllib.error
@@ -19,12 +21,32 @@ Return null for root_cause or resolution if the corresponding reference is missi
 Return JSON with scores (all five keys) and notes (brief explanation of each score). Do not infer the method identity."""
 SCHEMA={"type":"object","properties":{"scores":{"type":"object","properties":{d:{"type":["integer","null"],"enum":[0,1,2,None]} for d in DIMENSIONS},"required":list(DIMENSIONS),"additionalProperties":False},"notes":{"type":"string"}},"required":["scores","notes"],"additionalProperties":False}
 
+@contextmanager
+def output_lock(out):
+    lock = out.with_suffix(".judge-lock")
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        raise SystemExit(f"Judge lock exists: {lock}; verify no active writer before removing it") from None
+    try:
+        yield
+    finally:
+        lock.rmdir()
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--reviews",required=True)
     p.add_argument("--output",required=True)
     p.add_argument("--execute",action="store_true")
+    p.add_argument("--workers",type=int,choices=(1,2),default=1)
     a=p.parse_args()
+    if a.execute:
+        with output_lock(Path(a.output)):
+            run(a,p)
+    else:
+        run(a,p)
+
+def run(a,p):
     raw=Path(a.reviews).read_bytes()
     rows=json.loads(raw)
     ids=[r["review_id"] for r in rows]
@@ -45,9 +67,8 @@ def main():
     if len(done)<len(rows) and not key: p.error("API key required")
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs): return None
-    opener=urllib.request.build_opener(NoRedirect())
-    for row in rows:
-        if row["review_id"] in seen: continue
+    def score(row):
+        opener=urllib.request.build_opener(NoRedirect())
         payload={"model":"opsforge-chat","response_format":{"type":"json_schema","json_schema":{"name":"incident_evaluation","strict":True,"schema":SCHEMA}},"max_completion_tokens":8000,"messages":[{"role":"system","content":PROMPT},{"role":"user","content":json.dumps({k:row[k] for k in ("incident","reference","answer")})}]}
         for attempt in range(3):
             req=urllib.request.Request("https://opsforge-ai-sweden.openai.azure.com/openai/v1/chat/completions",data=json.dumps(payload).encode(),headers={"api-key":key,"Content-Type":"application/json"})
@@ -96,12 +117,29 @@ def main():
         verdict["notes"] += " | Deterministic field checks applied; raw model scores retained."
         if not row["reference"].get("evidence_quotes"): scores["groundedness"]=None
         record={**row,"scores":scores,"notes":verdict["notes"],"raw_judge_scores":raw_scores,"judge_usage":result.get("usage"),"judge_model":result.get("model")}
+        return record
+
+    def save(record):
         with checkpoint.open("a") as f:
             f.write(json.dumps(record)+"\n")
             f.flush()
             os.fsync(f.fileno())
         done.append(record)
         print(f"{len(done)}/{len(rows)} scored",flush=True)
+    pending=[row for row in rows if row["review_id"] not in seen]
+    with ThreadPoolExecutor(max_workers=a.workers) as pool:
+        for start in range(0,len(pending),a.workers):
+            futures=[pool.submit(score,row) for row in pending[start:start+a.workers]]
+            failure=None
+            for future in as_completed(futures):
+                try:
+                    record=future.result()
+                except (Exception,SystemExit) as exc:
+                    failure=exc
+                else:
+                    save(record)
+            if failure is not None:
+                raise failure
     out.write_text(json.dumps(done,indent=2))
 if __name__=="__main__":
     main()
