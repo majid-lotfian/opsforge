@@ -15,7 +15,7 @@ from openai import RateLimitError
 from .agent import analyze
 from .config import settings
 
-from .telemetry import configure, record_result
+from .telemetry import configure, record_result, agent_span
 
 configure()
 app = FastAPI(title="OpsForge", version="0.1.0")
@@ -43,9 +43,10 @@ def analyze_incident(incident: Incident, request: Request):
     request_id = uuid.uuid4().hex
     started = time.monotonic()
     try:
-        result = analyze(incident.title, incident.description, incident.variant)
-        result['request_id'] = request_id
-        record_result(result)
+        with agent_span():
+            result = analyze(incident.title, incident.description, incident.variant)
+            result['request_id'] = request_id
+            record_result(result)
         log.info('investigation id=%s duration_ms=%d method=%s', request_id, (time.monotonic()-started)*1000, result.get('retrieval_method'))
         return result
     except RateLimitError as exc:
