@@ -30,3 +30,17 @@ def record_result(result):
         if type(value) in (int, float):
             span.set_attribute("opsforge." + key, value)
     span.set_attribute("opsforge.request_id", result["request_id"])
+
+
+def agent_span():
+    from opentelemetry import trace
+    return trace.get_tracer("opsforge.agent").start_as_current_span(
+        "invoke_agent opsforge",
+        attributes={
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.agent.id": "opsforge",
+            "gen_ai.agent.name": "opsforge",
+        },
+        record_exception=False,
+        set_status_on_exception=False,
+    )
