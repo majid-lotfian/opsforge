@@ -1,0 +1,32 @@
+"""Opt-in operational telemetry; never attach incident content."""
+import os
+import logging
+
+def configure():
+    if not os.getenv("APPLICATIONINSIGHTS_CONNECTION_STRING"):
+        return
+    from azure.monitor.opentelemetry import configure_azure_monitor
+    configure_azure_monitor(
+        logger_name="opsforge.telemetry",
+        instrumentation_options={
+            "fastapi": {"enabled": True},
+            "requests": {"enabled": False},
+            "urllib": {"enabled": False},
+            "urllib3": {"enabled": False},
+        },
+    )
+
+def record_result(result):
+    from opentelemetry import trace
+    span = trace.get_current_span()
+    for key in ("variant", "retrieval_method", "review_status", "vector_status"):
+        value = result.get(key)
+        if isinstance(value, str):
+            span.set_attribute("opsforge." + key, value)
+    for key in ("retrieval_ms", "total_ms", "chat_input_tokens",
+                "chat_output_tokens", "embedding_tokens", "search_ms",
+                "comments_ms", "evidence_selection_calls", "comments_loaded"):
+        value = result.get("metrics", {}).get(key)
+        if type(value) in (int, float):
+            span.set_attribute("opsforge." + key, value)
+    span.set_attribute("opsforge.request_id", result["request_id"])
