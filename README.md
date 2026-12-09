@@ -88,7 +88,21 @@ Scores are normalized rubric means (0–2); root cause has 212 eligible cases, r
 
 OpenTelemetry exports agent spans, retrieval and review metrics and aggregate chat token usage to Application Insights. Azure AI Foundry evaluates existing traces without replaying incident requests. Input/output capture is disabled by default and requires an authorized benchmark client, explicit configuration and a synthetic evaluation header. Only approved non-sensitive test inputs should be submitted.
 
-On 2026-12-09, five synthetic deployed interactions passed relevance, fluency and coherence (5/5 each, 15 successful assessments across two runs; an initial coherence mapping error was corrected). These are pilot pass rates, not production accuracy. A larger 100-case live campaign is pending. The Foundry Evals SDK emitted a deprecation warning; future API compatibility requires review.
+On 2026-12-09, five synthetic deployed interactions passed relevance, fluency and coherence (5/5 each, 15 successful assessments across two runs; an initial coherence mapping error was corrected). These are pilot pass rates, not production accuracy. A subsequent category-balanced campaign of 100 unique held-out cases completed on 2026-12-09. Foundry reported 99 relevance passes (1 error), 99 coherence passes (1 error), and 100 fluency passes: 298/300 planned assessments passed, zero quality failures, two evaluator errors on distinct cases. All three criteria passed for 98/100 cases. The run completed in 13 min 13 s and reported 808,633 evaluator tokens (298 invocations; duplicate usage aliases are not summed). Error causes were not established.
+
+| Live optimized campaign metric | Result |
+|---|---:|
+| Completed investigations | 100 |
+| Incident categories | 11 |
+| Mean / median / p95 latency (s) | 34.05 / 37.632 / 46.204 |
+| Mean retrieval latency (s) | 4.852 |
+| Reviewer skipped / completed | 34 / 66 |
+| Chat input / output tokens | 1,248,167 / 363,689 |
+| Embedding tokens | 11,487 |
+| Estimated investigation chat cost (USD) | 1.03942 |
+| Estimated evaluator chat cost (USD) | 0.398118 |
+
+Live cases overlap the offline held-out set; this is deployment validation, not independent generalization. Online groundedness was not evaluated. Costs use the same assumed rates and exclude infrastructure and unreported retries. The Foundry Evals SDK emitted a deprecation warning; future API compatibility requires review.
 
 ### Reproduce
 
