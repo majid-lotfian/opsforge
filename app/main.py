@@ -15,7 +15,7 @@ from openai import RateLimitError
 from .agent import analyze
 from .config import settings
 
-from .telemetry import configure, record_result, agent_span
+from .telemetry import configure, record_result, agent_span, record_evaluation_content
 
 configure()
 app = FastAPI(title="OpsForge", version="0.1.0")
@@ -47,6 +47,12 @@ def analyze_incident(incident: Incident, request: Request):
             result = analyze(incident.title, incident.description, incident.variant)
             result['request_id'] = request_id
             record_result(result)
+            if (os.getenv("OPSFORGE_EVALUATION_CAPTURE") == "true"
+                    and request.headers.get("x-opsforge-evaluation") == "synthetic"
+                    and allowed_experiment(request.headers.get("x-ms-client-principal"),
+                                           os.getenv("OPSFORGE_BENCHMARK_CLIENT_ID"),
+                                           os.getenv("OPSFORGE_EXPERIMENTS_ENABLED"))):
+                record_evaluation_content(incident.title, incident.description, result)
         log.info('investigation id=%s duration_ms=%d method=%s', request_id, (time.monotonic()-started)*1000, result.get('retrieval_method'))
         return result
     except RateLimitError as exc:
