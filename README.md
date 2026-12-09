@@ -1,6 +1,6 @@
 # OpsForge
 
-AI-assisted IT incident investigation using historical Apache Airflow issues and comments. OpsForge retrieves comparable incidents, proposes evidence-grounded hypotheses and recommends diagnostic steps for human review. It does not execute remediation.
+Enterprise IT incident investigation assistant designed to reduce manual searches through historical support records. The reference deployment uses Apache Airflow issues and comments. OpsForge retrieves comparable incidents, proposes evidence-grounded hypotheses and recommends diagnostic steps for human review. It does not execute remediation.
 
 ## Architecture
 
@@ -18,6 +18,8 @@ flowchart TD
   F --> E
   F --> L[Azure OpenAI investigator and reviewer]
   L --> F
+  F --> T[Application Insights / OpenTelemetry]
+  T --> Q[Azure AI Foundry trace evaluation]
 ```
 
 ## Retrieval and investigation
@@ -26,7 +28,7 @@ flowchart TD
 - The indexer embeds issue titles and truncated descriptions, normalizes vectors and stores content hashes for incremental updates.
 - Full-corpus retrieval computes exact similarity over stored vectors using SQL; this is not an approximate nearest-neighbor vector index.
 - If index coverage is insufficient or vector retrieval fails, lexical candidate retrieval and semantic reranking provide a fallback.
-- Two sequential LLM calls implement investigation and evidence review. They use the same deployed model; this is not independent expert validation.
+- The baseline uses two sequential LLM calls for investigation and evidence review; the optimized variant conditionally skips review. They use the same deployed model; this is not independent expert validation.
 - Historical evidence is treated as untrusted input; output citations are restricted to retrieved issue numbers.
 
 ## Operations
@@ -56,7 +58,7 @@ Required configuration (use secret references for credentials):
 | DATABRICKS_CATALOG | Catalog |
 | DATABRICKS_SCHEMA | Schema |
 
-Keep the write credential restricted to indexing. Standalone indexing has succeeded and removal of the API write credential has been initiated. Verify API functionality and removal of unused secrets and older active revision references before declaring separation complete. Do not commit credentials. Verify API authentication before external exposure; CORS is not authentication.
+Keep the write credential restricted to indexing. Standalone indexing has succeeded and removal of the API write credential has been initiated. Verify API functionality and removal of unused secrets and older active revision references before declaring separation complete. Do not commit credentials. The reference deployment uses Microsoft Entra ID via Container Apps authentication; benchmark variants require a dedicated application role. CORS is not authentication.
 
 ### API
 
@@ -66,23 +68,46 @@ Keep the write credential restricted to indexing. Standalone indexing has succee
 
 Analysis responses contain historical evidence, hypotheses, recommended steps, missing information, retrieval method, review status and performance metrics.
 
-## Evaluation
+## Evaluation results
 
-```bash
-python -m app.evaluate --url "$OPSFORGE_URL" --cases evaluation/cases.jsonl --output evaluation.json
-```
+A 500-case historical benchmark contains 100 development and 400 held-out incidents across 11 categories. Four variants completed 400 recovered held-out investigations each (1,600 total). Quality is scored by an LLM judge against silver reference labels, not independently verified resolution outcomes.
 
-The repository includes 12 source-grounded draft cases in `evaluation/cases.jsonl`, with paraphrased symptoms and verified reference issue numbers. They test search over known historical incidents, not generalization to unseen incidents. Independent expert review and additional relevance judgments remain necessary. The evaluator currently measures cited-evidence overlap, not all retrieved candidates or confirmed diagnostic accuracy. Labels may be incomplete; report this limitation. Measure warm and cold warehouse latency separately, and report chat token use alongside retrieval latency. Do not interpret model confidence as a calibrated probability.
+| Metric | LLM only | RAG investigator | Investigator + reviewer | Optimized |
+|---|---:|---:|---:|---:|
+| Root-cause score (%) | 86.32 | 96.93 | 95.75 | 95.99 |
+| Resolution score (%) | 78.95 | 92.88 | 89.78 | 89.63 |
+| Diagnostic score (%) | 59.75 | 63.00 | 61.88 | 63.50 |
+| Reference consistency (%) | 89.95 | 96.88 | 96.75 | 96.50 |
+| Uncertainty handling (%) | 96.50 | 93.13 | 96.00 | 95.38 |
+| Mean latency (s) | 15.21 | 26.69 | 38.11 | 30.91 |
+| Estimated chat cost (USD, 400 cases) | 1.47 | 2.53 | 4.55 | 4.11 |
 
-## Validation status
+Scores are normalized rubric means (0–2); root cause has 212 eligible cases, resolution 323, other dimensions 400 except LLM-only reference consistency (398). RAG improved judged resolution by 17.65% relative to LLM-only and root cause by 12.30%. Retrieval hit rate was 95.75% for semantic variants against the known source issue. Optimized mean latency was 18.89% lower and estimated chat cost 9.69% lower than baseline; 142/400 reviewer calls were gated off. Baseline review completed 332/400, with 68 unavailable. These descriptive comparisons do not establish equivalence or causal performance gains: recovered runs used mixed concurrency and corpus/deployment drift was not controlled. Cost assumes $0.25/$2 per million chat input/output tokens, excludes retries, embeddings, judging and infrastructure.
 
-- Initial full index: 15,509 issues successfully indexed in the observed deployment.
-- Runtime validation on 2026-11-25: the deployed web interface returned an investigation with retrieval_method `full_corpus_semantic`, high severity, medium confidence and historical citations #13529, #21397 and #26834. All three GitHub issues were verified to exist. This confirms the request and full-corpus retrieval path worked, not that diagnostic hypotheses were correct or latency improved. Issue #13529 discusses scheduler deadlock following an upgrade but does not directly establish the generated timezone/default-timestamp explanation; the citation is overly broad and requires review. No response-time or token metrics were captured from this manual UI run.
-- Scheduled execution succeeded on 2026-11-24 at 06:00 UTC: 15,512 scanned, 3 changed and embedded, 58 seconds application runtime (94 seconds platform execution duration). GitHub ingestion is scheduled at 02:17 UTC and triggers Databricks asynchronously; indexing starts independently at 06:00 UTC. This is not a guaranteed completion dependency. Earlier embedding authentication failures are unresolved historically, although the successful execution and subsequent direct authentication check confirm current functionality.
-- CI includes credential-free regression tests for SQL query assembly and query-count behavior. These do not replace integration tests against the deployed Databricks warehouse.
-- Evaluation CLI reports mean cited-evidence precision/recall/hit and end-to-end latency, plus median/p95 latency, retrieval-method counts and chat token totals when available. A draft benchmark dataset is available; no independently validated or comparative accuracy measurements have been collected yet.
-- Independent evaluation and production security review remain outstanding.
+### Live observability and evaluation
+
+OpenTelemetry exports agent spans, retrieval and review metrics and aggregate chat token usage to Application Insights. Azure AI Foundry evaluates existing traces without replaying incident requests. Input/output capture is disabled by default and requires an authorized benchmark client, explicit configuration and a synthetic evaluation header. Only approved non-sensitive test inputs should be submitted.
+
+On 2026-12-09, five synthetic deployed interactions passed relevance, fluency and coherence (5/5 each, 15 successful assessments across two runs; an initial coherence mapping error was corrected). These are pilot pass rates, not production accuracy. A subsequent category-balanced campaign of 100 unique held-out cases completed on 2026-12-09. Foundry reported 99 relevance passes (1 error), 99 coherence passes (1 error), and 100 fluency passes: 298/300 planned assessments passed, zero quality failures, two evaluator errors on distinct cases. All three criteria passed for 98/100 cases. The run completed in 13 min 13 s and reported 808,633 evaluator tokens (298 invocations; duplicate usage aliases are not summed). Error causes were not established.
+
+| Live optimized campaign metric | Result |
+|---|---:|
+| Completed investigations | 100 |
+| Incident categories | 11 |
+| Mean / median / p95 latency (s) | 34.05 / 37.632 / 46.204 |
+| Mean retrieval latency (s) | 4.852 |
+| Reviewer skipped / completed | 34 / 66 |
+| Chat input / output tokens | 1,248,167 / 363,689 |
+| Embedding tokens | 11,487 |
+| Estimated investigation chat cost (USD) | 1.03942 |
+| Estimated evaluator chat cost (USD) | 0.398118 |
+
+Live cases overlap the offline held-out set; this is deployment validation, not independent generalization. Online groundedness was not evaluated. Costs use the same assumed rates and exclude infrastructure and unreported retries. The Foundry Evals SDK emitted a deprecation warning; future API compatibility requires review.
+
+### Reproduce
+
+See `evaluation/run_benchmark.py`, `evaluation/answer_review.py`, `evaluation/judge.py` and `evaluation/costs.py`. The expanded live campaign uses `evaluation/live_campaign.py` with an existing benchmark dataset and authenticated deployment.
 
 ## Limitations
 
-Issue descriptions and comments are truncated. Index readiness uses approximate count coverage rather than per-record freshness; deleted issues and embedding model changes require explicit maintenance. Historical similarity is not proof of root cause. SQL warehouse startup, exhaustive vector scoring, rate limits and sequential LLM review can increase latency. No autonomous infrastructure changes are supported.
+Historical source issues remain in the retrieval corpus; held-out refers to evaluation cases, not unseen source incidents. Silver labels and model judgments are not independent expert validation. Reference consistency is not citation entailment. Issue descriptions and comments are truncated; index coverage does not guarantee per-record freshness. Ingestion and indexing schedules are independent. Warehouse startup, exhaustive scoring, rate limits and review can increase latency. No autonomous remediation is supported. Production security review remains outstanding.
