@@ -1,22 +1,52 @@
-# OpsForge
+# OpsForge | Enterprise Agentic AI on Microsoft Azure
 
-Enterprise IT incident investigation assistant designed to reduce manual searches through historical support records. The reference deployment uses Apache Airflow issues and comments. OpsForge retrieves comparable incidents, proposes evidence-grounded hypotheses and recommends diagnostic steps for human review. It does not execute remediation.
+**Cloud-deployed incident investigation assistant combining historical incident knowledge, RAG and adaptive multi-agent reasoning.**
+
+System failures can disrupt operations across banking, insurance, healthcare, e-commerce and telecommunications. Engineers often need to search fragmented historical records before identifying likely causes and diagnostic actions. OpsForge automates evidence retrieval and investigation support while leaving remediation decisions to humans.
+
+## Results at a glance
+
+| Benchmark finding | Measured result |
+|---|---:|
+| RAG vs LLM-only: judged resolution score | +17.65% |
+| RAG vs LLM-only: judged root-cause score | +12.30% |
+| Optimized vs investigator + reviewer: mean latency | −18.89% |
+| Optimized vs investigator + reviewer: estimated chat cost | −9.69% |
+| Live quality assessments passed | 99.33% (298/300) |
+
+The evaluation covers 1,600 offline investigations across four architectures and 100 live investigations against the deployed Azure application. Two live evaluator errors and zero scored quality failures were reported. These are model-judged benchmark outcomes, not verified incident-resolution rates. See the evaluation section for denominators, assumptions and limitations.
+
+## Data and technology stack
+
+The reference corpus contains over 15,000 Apache Airflow GitHub issues and 72,000 comments. Scheduled GitHub Actions fetch issues and comments through the GitHub REST API, persist raw JSON in Azure Blob Storage and trigger Databricks ingestion into Unity Catalog Delta tables. A separate scheduled indexing job generates embeddings for issue titles and descriptions.
+
+| Layer | Implementation |
+|---|---|
+| Ingestion and delivery | GitHub REST API, GitHub Actions, GHCR |
+| Data storage and processing | Azure Blob Storage, Azure Databricks, Unity Catalog, Delta Lake |
+| Retrieval | Databricks SQL, exact vector similarity, lexical fallback |
+| AI models | Azure OpenAI GPT-5-mini and text-embedding-3-small |
+| Agent execution | Python, FastAPI, investigator and conditional reviewer |
+| Deployment | Azure Container Apps and Container Apps Jobs |
+| Identity | Microsoft Entra ID, federated deployment identity |
+| Observability and evaluation | OpenTelemetry, Application Insights, Azure AI Foundry |
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-  G[GitHub issues and comments] --> A[Scheduled GitHub Actions ingestion]
+  G[Apache Airflow GitHub issues and comments] --> A[Scheduled GitHub Actions ingestion]
   A --> B[Azure Blob Storage]
   B --> D[Databricks ingestion / Delta tables]
   D --> I[Scheduled Container Apps indexing job]
-  I --> E[Azure OpenAI embeddings]
+  I --> E[Azure OpenAI text-embedding-3-small]
   I --> V[Delta embedding table]
-  U[Web UI / REST client] --> F[FastAPI on Azure Container Apps]
+  U[Web UI / REST client] --> H[Microsoft Entra ID authentication]
+  H --> F[FastAPI on Azure Container Apps]
   F --> V
   F --> D
   F --> E
-  F --> L[Azure OpenAI investigator and reviewer]
+  F --> L[GPT-5-mini investigator and conditional reviewer]
   L --> F
   F --> T[Application Insights / OpenTelemetry]
   T --> Q[Azure AI Foundry trace evaluation]
@@ -34,6 +64,8 @@ flowchart TD
 ## Operations
 
 The API is deployed from GHCR by GitHub Actions using Azure federated identity and commit-specific image tags. The indexing job is configured separately in Azure Container Apps Jobs with a daily schedule (06:00 UTC, verify it follows ingestion). CI/CD deploys the indexer using commit-specific image tags through a separate deployment job, gated by AZURE_INDEXER_DEPLOY_ENABLED=true. The federated deployment identity requires Container Apps Jobs Contributor scoped to the indexing job (and Container Apps Contributor scoped separately to the API). Both deployment jobs and the indexer image verification succeeded in workflow run 45384646078.
+
+The reference deployment was verified running with 100% traffic directed to ready revision 0000047 after temporary evaluation content capture was disabled. This records the verified deployment state, not a live uptime guarantee.
 
 ### Indexer
 
@@ -88,7 +120,7 @@ Scores are normalized rubric means (0–2); root cause has 212 eligible cases, r
 
 OpenTelemetry exports agent spans, retrieval and review metrics and aggregate chat token usage to Application Insights. Azure AI Foundry evaluates existing traces without replaying incident requests. Input/output capture is disabled by default and requires an authorized benchmark client, explicit configuration and a synthetic evaluation header. Only approved non-sensitive test inputs should be submitted.
 
-On 2026-12-09, five synthetic deployed interactions passed relevance, fluency and coherence (5/5 each, 15 successful assessments across two runs; an initial coherence mapping error was corrected). These are pilot pass rates, not production accuracy. A subsequent category-balanced campaign of 100 unique held-out cases completed on 2026-12-09. Foundry reported 99 relevance passes (1 error), 99 coherence passes (1 error), and 100 fluency passes: 298/300 planned assessments passed, zero quality failures, two evaluator errors on distinct cases. All three criteria passed for 98/100 cases. The run completed in 13 min 13 s and reported 808,633 evaluator tokens (298 invocations; duplicate usage aliases are not summed). Error causes were not established.
+On 2026-12-09, five synthetic deployed interactions passed relevance, fluency and coherence (5/5 each, 15 successful assessments across two runs; an initial coherence mapping error was corrected). These are pilot pass rates, not production accuracy. A subsequent category-balanced campaign of 100 unique held-out cases completed on 2026-12-09. Foundry reported 99 relevance passes (1 error), 99 coherence passes (1 error), and 100 fluency passes: 298/300 planned assessments passed (99.33%), zero quality failures, two evaluator errors on distinct cases. All three criteria passed for 98/100 cases. The run completed in 13 min 13 s and reported 808,633 evaluator tokens (298 invocations; duplicate usage aliases are not summed). Error causes were not established.
 
 | Live optimized campaign metric | Result |
 |---|---:|
