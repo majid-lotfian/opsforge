@@ -3,14 +3,17 @@ name: Ingest Airflow GitHub issues
 on:
   workflow_dispatch:
     inputs:
+      confirm_ingestion:
+        description: 'Explicitly authorize ingestion and Azure compute usage'
+        type: boolean
+        required: true
+        default: false
       mode:
         description: 'Ingestion mode (full replays all history)'
         required: true
         default: incremental
         type: choice
         options: [incremental, full]
-  schedule:
-    - cron: '17 2 * * *'
 
 permissions:
   id-token: write
@@ -22,6 +25,7 @@ concurrency:
 
 jobs:
   ingest:
+    if: inputs.confirm_ingestion == true
     runs-on: ubuntu-latest
     timeout-minutes: 350
     environment: production

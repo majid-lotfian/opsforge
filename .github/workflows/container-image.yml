@@ -1,9 +1,12 @@
 name: Build OpsForge container
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['app/**', 'Dockerfile', '.dockerignore', '.github/workflows/container-image.yml']
+    inputs:
+      deploy_to_azure:
+        description: 'Explicitly authorize deployment to Azure (requires provisioned resources)'
+        type: boolean
+        required: true
+        default: false
 permissions:
   contents: read
   packages: write
@@ -25,7 +28,7 @@ jobs:
 
   deploy:
     needs: build
-    if: github.ref == 'refs/heads/main' && vars.AZURE_DEPLOY_ENABLED == 'true'
+    if: inputs.deploy_to_azure == true && github.ref == 'refs/heads/main' && vars.AZURE_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -45,7 +48,7 @@ jobs:
 
   deploy-indexer:
     needs: build
-    if: github.ref == 'refs/heads/main' && vars.AZURE_INDEXER_DEPLOY_ENABLED == 'true'
+    if: inputs.deploy_to_azure == true && github.ref == 'refs/heads/main' && vars.AZURE_INDEXER_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

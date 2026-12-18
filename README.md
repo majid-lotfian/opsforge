@@ -63,6 +63,8 @@ flowchart TD
 
 ## Operations
 
+**Project lifecycle:** The published benchmarks document the completed cloud deployment. Automatic GitHub ingestion and image deployment have been paused to prevent further cloud usage. Restarting these workflows requires deliberate manual dispatch and an explicit authorization input. Azure-side scheduled jobs and resource lifecycle must be managed separately.
+
 The API is deployed from GHCR by GitHub Actions using Azure federated identity and commit-specific image tags. The indexing job is configured separately in Azure Container Apps Jobs with a daily schedule (06:00 UTC, verify it follows ingestion). CI/CD deploys the indexer using commit-specific image tags through a separate deployment job, gated by AZURE_INDEXER_DEPLOY_ENABLED=true. The federated deployment identity requires Container Apps Jobs Contributor scoped to the indexing job (and Container Apps Contributor scoped separately to the API). Both deployment jobs and the indexer image verification succeeded in workflow run 45384646078.
 
 The reference deployment was verified running with 100% traffic directed to ready revision 0000047 after temporary evaluation content capture was disabled. This records the verified deployment state, not a live uptime guarantee.
